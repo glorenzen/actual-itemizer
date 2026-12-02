@@ -4,6 +4,21 @@ document.getElementById("send").addEventListener("click", async () => {
   statusEl.textContent = "Extracting…";
   try {
     const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+    const url = tab?.url ? new URL(tab.url) : null;
+    const isAmazon = url?.protocol === "https:" && url.hostname === "www.amazon.com" &&
+      ["/gp/css/order-details", "/gp/your-account/order-details", "/gp/css/summary/print.html"]
+        .some((prefix) => url.pathname.startsWith(prefix));
+    const isTarget = url?.protocol === "https:" && url.hostname === "www.target.com" &&
+      url.pathname.startsWith("/orders/");
+    if (tab?.id == null || (!isAmazon && !isTarget)) {
+      statusEl.textContent = "Couldn't find an order on this page.";
+      return;
+    }
+
+    await chrome.scripting.executeScript({
+      target: { tabId: tab.id },
+      files: ["content/common.js", isTarget ? "content/target.js" : "content/amazon.js"],
+    });
     const [{ result }] = await chrome.scripting.executeScript({
       target: { tabId: tab.id },
       func: () => window.__actualItemizerExtract?.() ?? null,

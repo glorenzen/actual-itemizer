@@ -1,6 +1,50 @@
-// Target order-details page extraction. Selectors are best-effort and may need
-// updating if Target changes its markup — verify against a live order page.
 window.__actualItemizerExtract = () => {
+  const invoiceMatch = location.pathname.match(/^\/orders\/([^/]+)\/invoices\/([^/]+)\/?$/);
+  if (invoiceMatch) {
+    const [, orderId, invoiceId] = invoiceMatch;
+    const meta = document.querySelector("[data-test='invoice-meta']");
+    const dateLabel = [...(meta?.querySelectorAll("b") ?? [])]
+      .find((el) => el.textContent.trim() === "Invoice date");
+    const dateText = dateLabel?.parentElement?.textContent.replace(/^Invoice date\s*:\s*/, "").trim();
+    const parsedDate = dateText ? new Date(`${dateText} 00:00:00 UTC`) : null;
+    if (!parsedDate || Number.isNaN(parsedDate.getTime())) {
+      throw new Error("Couldn't find a valid Target invoice date.");
+    }
+
+    const readLabeledAmount = (container, label) => {
+      const heading = [...container.querySelectorAll("b")]
+        .find((el) => el.textContent.trim() === label);
+      const text = heading?.parentElement?.parentElement?.querySelector("p")?.textContent?.trim();
+      if (!text || !/^\$\s*\d[\d,]*\.\d{2}$/.test(text)) {
+        throw new Error(`Couldn't find a valid Target ${label.toLowerCase()}.`);
+      }
+      return parseCurrencyToCents(text);
+    };
+
+    const cards = [...document.querySelectorAll("[data-test='invoice-details-card']")];
+    if (cards.length === 0) throw new Error("Couldn't find any Target invoice items.");
+    const items = cards.map((card) => {
+      const name = card.querySelector(":scope > div:first-child p")?.textContent?.trim();
+      const quantityText = card.querySelector("[data-test='item-quantity'] b")?.textContent?.trim();
+      const quantity = Number(quantityText);
+      if (!name || !quantityText || !Number.isSafeInteger(quantity) || quantity <= 0) {
+        throw new Error("Couldn't read a Target invoice item's name or quantity.");
+      }
+      const lineTotal = readLabeledAmount(card, "Item total");
+      return { name, quantity, price: lineTotal / quantity / 100, lineTotal };
+    });
+
+    return {
+      retailer: "target",
+      orderId: `${orderId}:invoice:${invoiceId}`,
+      orderDate: parsedDate.toISOString().slice(0, 10),
+      grandTotal: readLabeledAmount(document, "Invoice total"),
+      taxAmount: 0,
+      items,
+    };
+  }
+
+  // Legacy order-details selectors are best-effort and may need updating.
   const orderId = location.pathname.split("/").filter(Boolean).pop();
   if (!orderId) return null;
 

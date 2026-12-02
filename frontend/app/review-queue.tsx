@@ -6,6 +6,7 @@ interface OrderItem {
   name: string;
   quantity: number;
   price: number;
+  lineTotal?: number;
 }
 
 interface CategorizationResult {
@@ -123,9 +124,8 @@ function defaultAdjustmentCategoryId(categories: Category[]): string {
   );
 }
 
-// Turns proposed per-unit allocations into line amounts in cents and spreads
-// the order's tax across them proportionally (last row takes the rounding
-// remainder so the tax sums exactly).
+// Prefer exact invoice line totals when available; otherwise calculate line
+// amounts from the proposed per-unit prices and distribute tax proportionally.
 function buildAllocationRows(
   proposed: CategorizationResult,
   orderItems: OrderItem[],
@@ -133,14 +133,24 @@ function buildAllocationRows(
   taxRatePercent: number,
   categories: Category[],
 ): AllocationRow[] {
+  const unmatchedItems = [...orderItems];
+  const hasInvoiceTotals = orderItems.some((item) => item.lineTotal !== undefined);
   const rows = proposed.allocations.map((allocation) => {
-    const sourceItem = orderItems.find(
+    const sourceIndex = unmatchedItems.findIndex(
       (item) => item.name.trim().toLowerCase() === allocation.itemName.trim().toLowerCase(),
     );
+    const sourceItem = sourceIndex < 0
+      ? undefined
+      : hasInvoiceTotals
+        ? unmatchedItems.splice(sourceIndex, 1)[0]
+        : unmatchedItems[sourceIndex];
+    if (hasInvoiceTotals && !sourceItem) {
+      throw new Error(`Category suggestion did not match an invoice item: ${allocation.itemName}`);
+    }
     const quantity = sourceItem?.quantity ?? 1;
-    const baseAmount = Math.round(allocation.amount * quantity * 100);
+    const baseAmount = sourceItem?.lineTotal ?? Math.round(allocation.amount * quantity * 100);
     return {
-      itemName: allocation.itemName,
+      itemName: sourceItem?.name ?? allocation.itemName,
       quantity,
       baseAmount,
       taxAmount: 0,
@@ -148,6 +158,9 @@ function buildAllocationRows(
       categoryId: matchCategoryId(allocation.categoryName, categories) ?? categories[0]?.id ?? "",
     };
   });
+  if (hasInvoiceTotals && unmatchedItems.length > 0) {
+    throw new Error("Category suggestions did not include every invoice item.");
+  }
 
   const itemSubtotal = rows.reduce((sum, row) => sum + row.baseAmount, 0);
   const taxTotal =
