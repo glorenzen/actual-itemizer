@@ -93,7 +93,10 @@ async function api<T = unknown>(path: string, secret: string, options: RequestIn
 
 let categoriesCache: Promise<Category[]> | null = null;
 function getCategories(secret: string): Promise<Category[]> {
-  categoriesCache ??= api<Category[]>("/categories", secret);
+  categoriesCache ??= api<Category[]>("/categories", secret).catch((error: unknown) => {
+    categoriesCache = null;
+    throw error;
+  });
   return categoriesCache;
 }
 
