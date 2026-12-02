@@ -342,6 +342,7 @@ function OrderDetail({
           });
           if (cancelled) return;
         }
+        setLoadError(null);
         setCategories(cats);
         setCandidates(cands);
         setItemRows(
