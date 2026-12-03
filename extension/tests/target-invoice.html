@@ -15,8 +15,8 @@
     const installExtractor = (pathname) => new Function("location", source)({ pathname });
     const card = (name, quantity, total) => `
       <div data-test="invoice-details-card">
-        <div><div><div><b><p>${name}</p></b></div>
-          <div data-test="item-quantity"><div>Qty.</div><div><b>${quantity}</b></div></div>
+        <div><div><div><b><p>${name}</p></b></div><div>
+          <div data-test="item-quantity"><div>Qty.</div><div><b>${quantity}</b></div></div></div>
         </div></div>
         <div><div><b>Item total</b></div><p><b>${total}</b></p></div>
       </div>`;
@@ -84,6 +84,21 @@
         </div>
         <div><div><b>Invoice total</b></div><p><b>$5.58</b></p></div>`;
       assert(window.__actualItemizerExtract().items[0].name === "12345678 - Baby Rattle", "wrong product name");
+    });
+    test("ignores an Item heading before the product title", () => {
+      fixture.innerHTML = invoice().replace(
+        "<p>First item</p>",
+        "<p>Item</p><p>First item</p>",
+      );
+      const order = window.__actualItemizerExtract();
+      assert(order.items[0].name === "First item", "selected generic Item heading");
+      assert(order.items[1].name === "Second item", "wrong second item name");
+    });
+    test("rejects a missing or ambiguous product title", () => {
+      fixture.innerHTML = invoice().replace("<p>First item</p>", "<p>Item</p>");
+      fails("unique Target invoice item name");
+      fixture.innerHTML = invoice().replace("<p>First item</p>", "<p>First item</p><p>Another title</p>");
+      fails("unique Target invoice item name");
     });
     test("rejects a missing invoice total", () => {
       fixture.innerHTML = invoice().replace("Invoice total", "Other total");

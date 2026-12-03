@@ -24,11 +24,19 @@ window.__actualItemizerExtract = () => {
     const cards = [...document.querySelectorAll("[data-test='invoice-details-card']")];
     if (cards.length === 0) throw new Error("Couldn't find any Target invoice items.");
     const items = cards.map((card) => {
-      const name = card.querySelector(":scope > div:first-child p")?.textContent?.trim();
-      const quantityText = card.querySelector("[data-test='item-quantity'] b")?.textContent?.trim();
+      const quantityEl = card.querySelector("[data-test='item-quantity']");
+      const titleEl = quantityEl?.parentElement?.previousElementSibling;
+      const titles = [...(titleEl?.querySelectorAll("p") ?? [])]
+        .map((el) => el.textContent.trim())
+        .filter((text) => text && text !== "Item");
+      if (titles.length !== 1) {
+        throw new Error("Couldn't identify a unique Target invoice item name.");
+      }
+      const name = titles[0];
+      const quantityText = quantityEl.querySelector("b")?.textContent?.trim();
       const quantity = Number(quantityText);
-      if (!name || !quantityText || !Number.isSafeInteger(quantity) || quantity <= 0) {
-        throw new Error("Couldn't read a Target invoice item's name or quantity.");
+      if (!quantityText || !Number.isSafeInteger(quantity) || quantity <= 0) {
+        throw new Error("Couldn't read a Target invoice item's quantity.");
       }
       const lineTotal = readLabeledAmount(card, "Item total");
       return { name, quantity, price: lineTotal / quantity / 100, lineTotal };
