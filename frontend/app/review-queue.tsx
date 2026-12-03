@@ -124,6 +124,29 @@ function defaultAdjustmentCategoryId(categories: Category[]): string {
   );
 }
 
+// The LLM may reformat names slightly (spacing, case, Unicode forms), so
+// compare on a normalized form rather than the raw strings.
+function normalizeItemName(name: string): string {
+  return name.normalize("NFKC").replace(/\s+/g, " ").trim().toLowerCase();
+}
+
+// Target names start with a unique product number ("12345 - Name"); use it
+// as a fallback, but only when it identifies exactly one remaining item.
+function leadingProductId(name: string): string | null {
+  return normalizeItemName(name).match(/^(\d{5,})\s*-/)?.[1] ?? null;
+}
+
+function findSourceIndex(items: OrderItem[], suggestedName: string): number {
+  const normalized = normalizeItemName(suggestedName);
+  const exact = items.findIndex((item) => normalizeItemName(item.name) === normalized);
+  if (exact >= 0) return exact;
+
+  const productId = leadingProductId(suggestedName);
+  if (productId === null) return -1;
+  const candidates = items.flatMap((item, index) => (leadingProductId(item.name) === productId ? [index] : []));
+  return candidates.length === 1 ? candidates[0] : -1;
+}
+
 // Prefer exact invoice line totals when available; otherwise calculate line
 // amounts from the proposed per-unit prices and distribute tax proportionally.
 function buildAllocationRows(
@@ -136,9 +159,7 @@ function buildAllocationRows(
   const unmatchedItems = [...orderItems];
   const hasInvoiceTotals = orderItems.some((item) => item.lineTotal !== undefined);
   const rows = proposed.allocations.map((allocation) => {
-    const sourceIndex = unmatchedItems.findIndex(
-      (item) => item.name.trim().toLowerCase() === allocation.itemName.trim().toLowerCase(),
-    );
+    const sourceIndex = findSourceIndex(unmatchedItems, allocation.itemName);
     const sourceItem = sourceIndex < 0
       ? undefined
       : hasInvoiceTotals
