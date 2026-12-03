@@ -27,6 +27,12 @@ Full design notes and rationale live in the project plan (see chat history /
   tax is not added a second time. Check the proposed categories and amounts
   against the invoice and selected transaction before approving. Other
   invoice-level differences remain as an adjustment to review.
+- **Target in-store purchases** — open the store order page at
+  `/orders/stores/<order-id>`. Receipts list tax and discounts as single
+  lines, so both are spread across items in proportion to their price (the
+  most expensive item absorbs rounding). This is an approximation: it doesn't
+  know which items were taxable or discounted. The receipt shows no year, so
+  the most recent past occurrence of the date is used.
 
 ## Setup
 

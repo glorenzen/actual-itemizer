@@ -116,6 +116,50 @@
       fixture.innerHTML = invoice().replace("Tue, Nov 24, 2026", "invalid date");
       fails("invoice date");
     });
+    const storeRow = (name, price, quantity) => `
+      <div><h3>${name}</h3>
+        <p><span data-test="order-price">${price}</span></p><p>Qty ${quantity}</p></div>`;
+    const store = ({ subtotal = "$29.99", discount = "-$1.50", tax = "$2.00", total = "$30.49", heading = "Nov 27, 4:16 PM" } = {}) => `
+      <div data-test="package-card-heading"><h2>Purchased</h2><p>${heading}</p><p>at STORE</p></div>
+      <div data-test="package-card-item-row">
+        ${storeRow("Plain item", "$10.01", 1)}
+        ${storeRow("Pair item", "$9.99 each", 2)}
+      </div>
+      <div><span data-test="grand-total">${total}</span>
+        <div data-test="sub-total-value">${subtotal}</div>
+        <div data-test="discount-value">${discount}</div>
+        <div data-test="shipping-fee-value">Free</div>
+        <div data-test="tax-total">${tax}</div></div>`;
+    installExtractor("/orders/stores/store-1");
+    test("distributes store tax and discounts so totals are exact", () => {
+      fixture.innerHTML = store();
+      const order = window.__actualItemizerExtract();
+      assert(order.orderId === "store:store-1" && order.taxAmount === 0, "wrong store identity or tax");
+      assert(order.grandTotal === 3049, "wrong store total");
+      assert(order.items.length === 2 && order.items[1].quantity === 2, "wrong store items");
+      const sum = order.items.reduce((total, item) => total + item.lineTotal, 0);
+      assert(sum === 3049, `item totals ${sum} don't equal receipt total`);
+      assert(order.items[0].lineTotal > 1001 - 150 && order.items[1].lineTotal > order.items[0].lineTotal, "bad shares");
+    });
+    test("infers the most recent past year for store dates", () => {
+      fixture.innerHTML = store();
+      const date = window.__actualItemizerExtract().orderDate;
+      assert(/^\d{4}-11-27$/.test(date) && new Date(date) <= new Date(Date.now() + 86400000), `wrong date ${date}`);
+      fixture.innerHTML = store({ heading: "Nov 27, 2025, 4:16 PM" });
+      assert(window.__actualItemizerExtract().orderDate === "2025-11-27", "explicit year ignored");
+    });
+    test("store receipt without discounts still works", () => {
+      fixture.innerHTML = store({ discount: "", tax: "$2.00", total: "$31.99" })
+        .replace('<div data-test="discount-value"></div>', "");
+      const order = window.__actualItemizerExtract();
+      assert(order.items.reduce((total, item) => total + item.lineTotal, 0) === 3199, "bad sum");
+    });
+    test("rejects store receipts that don't add up", () => {
+      fixture.innerHTML = store({ total: "$99.99" });
+      fails("don't add up");
+      fixture.innerHTML = store({ subtotal: "$31.01" });
+      fails("subtotal");
+    });
     test("preserves the legacy order-details extractor", () => {
       installExtractor("/orders/legacy-order");
       fixture.innerHTML = `

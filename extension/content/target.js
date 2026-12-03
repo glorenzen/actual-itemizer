@@ -52,6 +52,99 @@ window.__actualItemizerExtract = () => {
     };
   }
 
+  const storeMatch = location.pathname.match(/^\/orders\/stores\/([^/]+)\/?$/);
+  if (storeMatch) {
+    const money = (selector, { optional = false } = {}) => {
+      const text = document.querySelector(selector)?.textContent?.trim();
+      if (!text) {
+        if (optional) return 0;
+        throw new Error(`Couldn't find a Target store receipt value (${selector}).`);
+      }
+      if (!/^-?\$\s*\d[\d,]*\.\d{2}$/.test(text.replace(/^-\s*/, "-"))) {
+        throw new Error(`Couldn't read a Target store receipt amount: "${text}".`);
+      }
+      const cents = parseCurrencyToCents(text.replace(/^-\s*/, ""));
+      return text.startsWith("-") ? -cents : cents;
+    };
+
+    const heading = document.querySelector("[data-test='package-card-heading']");
+    const dateMatch = [...(heading?.querySelectorAll("p") ?? [])]
+      .map((el) => el.textContent.trim().match(/^(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\s+(\d{1,2})(?:,\s*(\d{4}))?/))
+      .find(Boolean);
+    if (!dateMatch) throw new Error("Couldn't find a valid Target store purchase date.");
+    const month = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+      .indexOf(dateMatch[1]);
+    const day = Number(dateMatch[2]);
+    // Store receipts omit the year, so assume the most recent past occurrence.
+    const now = new Date();
+    let year = dateMatch[3] ? Number(dateMatch[3]) : now.getUTCFullYear();
+    let purchased = new Date(Date.UTC(year, month, day));
+    if (!dateMatch[3] && purchased.getTime() > now.getTime() + 24 * 60 * 60 * 1000) {
+      year -= 1;
+      purchased = new Date(Date.UTC(year, month, day));
+    }
+    if (purchased.getUTCMonth() !== month || purchased.getUTCDate() !== day) {
+      throw new Error("Couldn't find a valid Target store purchase date.");
+    }
+
+    // The item-row element wraps every item, so locate each item by its title.
+    const rows = [...document.querySelectorAll("[data-test='package-card-item-row'] h3")]
+      .map((title) => title.parentElement);
+    if (rows.length === 0) throw new Error("Couldn't find any Target store items.");
+    const gross = rows.map((row) => {
+      const name = row.querySelector("h3")?.textContent.trim();
+      const priceText = row.querySelector("[data-test='order-price']")?.textContent.trim();
+      const quantityText = [...row.querySelectorAll("p")]
+        .map((el) => el.textContent.trim().match(/^Qty\s+(\d+)$/)?.[1])
+        .find(Boolean);
+      const quantity = Number(quantityText);
+      if (!name || !Number.isSafeInteger(quantity) || quantity <= 0) {
+        throw new Error("Couldn't read a Target store item's name or quantity.");
+      }
+      if (!priceText || !/^\$\s*\d[\d,]*\.\d{2}( each)?$/.test(priceText)) {
+        throw new Error("Couldn't read a Target store item's price.");
+      }
+      // "each" means the price is per unit; otherwise it is the line total.
+      const price = parseCurrencyToCents(priceText);
+      const lineTotal = priceText.endsWith("each") ? price * quantity : price;
+      return { name, quantity, lineTotal };
+    });
+
+    const subtotal = money("[data-test='sub-total-value']");
+    const discount = money("[data-test='discount-value']", { optional: true });
+    const tax = money("[data-test='tax-total']", { optional: true });
+    const grandTotal = money("[data-test='grand-total']");
+    const grossSum = gross.reduce((sum, item) => sum + item.lineTotal, 0);
+    if (grossSum !== subtotal) {
+      throw new Error("Target store item prices don't add up to the receipt subtotal.");
+    }
+    if (subtotal + discount + tax !== grandTotal) {
+      throw new Error("Target store subtotal, discounts and tax don't add up to the total.");
+    }
+
+    // Spread discounts and tax across items in proportion to price, then put
+    // any rounding difference on the most expensive item so the total is exact.
+    const adjustment = discount + tax;
+    const shares = gross.map((item) => Math.round((adjustment * item.lineTotal) / subtotal));
+    const remainder = adjustment - shares.reduce((sum, share) => sum + share, 0);
+    const largest = gross.reduce((best, item, i) => (item.lineTotal > gross[best].lineTotal ? i : best), 0);
+    shares[largest] += remainder;
+
+    const items = gross.map((item, i) => {
+      const lineTotal = item.lineTotal + shares[i];
+      return { name: item.name, quantity: item.quantity, price: lineTotal / item.quantity / 100, lineTotal };
+    });
+
+    return {
+      retailer: "target",
+      orderId: `store:${storeMatch[1]}`,
+      orderDate: purchased.toISOString().slice(0, 10),
+      grandTotal,
+      taxAmount: 0,
+      items,
+    };
+  }
+
   // Legacy order-details selectors are best-effort and may need updating.
   const orderId = location.pathname.split("/").filter(Boolean).pop();
   if (!orderId) return null;
