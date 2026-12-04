@@ -1,0 +1,180 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Target invoice extraction tests</title>
+<pre id="results">Running...</pre>
+<div id="fixture"></div>
+<script src="../content/common.js"></script>
+<script>
+  async function runTests() {
+    const source = await fetch("../content/target.js").then((response) => {
+      if (!response.ok) throw new Error(`Could not load extractor: ${response.status}`);
+      return response.text();
+    });
+    const results = [];
+    const fixture = document.querySelector("#fixture");
+    const installExtractor = (pathname) => new Function("location", source)({ pathname });
+    const card = (name, quantity, total) => `
+      <div data-test="invoice-details-card">
+        <div><div><div><b><p>${name}</p></b></div><div>
+          <div data-test="item-quantity"><div>Qty.</div><div><b>${quantity}</b></div></div></div>
+        </div></div>
+        <div><div><b>Item total</b></div><p><b>${total}</b></p></div>
+      </div>`;
+    const invoice = () => `
+      <div data-test="invoice-meta"><div><b>Invoice date</b>: Tue, Nov 24, 2026</div></div>
+      ${card("First item", 2, "$24.67")}
+      ${card("Second item", 1, "$6.81")}
+      <div><div><div><b>Invoice total</b></div><p><b>$31.48</b></p></div></div>`;
+    const test = (name, fn) => {
+      try {
+        fn();
+        results.push(`PASS ${name}`);
+      } catch (error) {
+        results.push(`FAIL ${name}: ${error.message}`);
+      }
+    };
+    const assert = (condition, message) => {
+      if (!condition) throw new Error(message);
+    };
+    const fails = (message) => {
+      try {
+        window.__actualItemizerExtract();
+      } catch (error) {
+        assert(error.message.includes(message), error.message);
+        return;
+      }
+      throw new Error("Expected extraction to fail");
+    };
+
+    installExtractor("/orders/order-1/invoices/invoice-1");
+    fixture.innerHTML = invoice();
+    test("extracts exact invoice totals and quantity", () => {
+      const order = window.__actualItemizerExtract();
+      assert(order.orderId === "order-1:invoice:invoice-1", "wrong identifier");
+      assert(order.orderDate === "2026-11-24", "wrong invoice date");
+      assert(order.grandTotal === 3148 && order.taxAmount === 0, "wrong invoice total or tax");
+      assert(order.items.length === 2, "wrong number of items");
+      assert(order.items[0].name === "First item" && order.items[1].name === "Second item", "wrong item names");
+      assert(order.items[0].quantity === 2 && order.items[0].lineTotal === 2467, "wrong line total");
+      assert(Math.round(order.items[0].price * 2 * 100) === 2467, "lost fractional unit cents");
+      assert(order.items[1].lineTotal === 681, "wrong second item total");
+    });
+    test("distinct invoices have distinct identifiers", () => {
+      installExtractor("/orders/order-1/invoices/invoice-2/");
+      assert(window.__actualItemizerExtract().orderId === "order-1:invoice:invoice-2", "wrong invoice ID");
+      installExtractor("/orders/order-1/invoices/invoice-1");
+    });
+    test("extracts the product name from a Target invoice card", () => {
+      fixture.innerHTML = `
+        <div data-test="invoice-meta"><div><b>Invoice date</b>: Tue, Nov 24, 2026</div></div>
+        <div class="styles_detailsCard__Kiji3" data-test="invoice-details-card">
+          <div class="styles_breakdownWrapper___yE5b h-padding-t-default">
+            <div class="styles_infoRow__k6eLr">
+              <div><b><p class="h-padding-v-tiny">12345678 - Baby Rattle</p></b></div>
+              <div class="styles_spaceBetweenDiv__bpE2M">
+                <div class="styles_innerDiv__ds__L" data-test="item-quantity">
+                  <div>Qty.</div><div><b>1</b></div>
+                </div>
+                <div class="styles_innerDiv__ds__L">Unit price<b>$5.40</b></div>
+                <div class="styles_innerDiv__ds__L">Amount<b>$5.40</b></div>
+              </div>
+            </div>
+          </div>
+          <div><div><b>Item total</b></div><p><b>$5.58</b></p></div>
+        </div>
+        <div><div><b>Invoice total</b></div><p><b>$5.58</b></p></div>`;
+      assert(window.__actualItemizerExtract().items[0].name === "12345678 - Baby Rattle", "wrong product name");
+    });
+    test("ignores an Item heading before the product title", () => {
+      fixture.innerHTML = invoice().replace(
+        "<p>First item</p>",
+        "<p>Item</p><p>First item</p>",
+      );
+      const order = window.__actualItemizerExtract();
+      assert(order.items[0].name === "First item", "selected generic Item heading");
+      assert(order.items[1].name === "Second item", "wrong second item name");
+    });
+    test("rejects a missing or ambiguous product title", () => {
+      fixture.innerHTML = invoice().replace("<p>First item</p>", "<p>Item</p>");
+      fails("unique Target invoice item name");
+      fixture.innerHTML = invoice().replace("<p>First item</p>", "<p>First item</p><p>Another title</p>");
+      fails("unique Target invoice item name");
+    });
+    test("rejects a missing invoice total", () => {
+      fixture.innerHTML = invoice().replace("Invoice total", "Other total");
+      fails("invoice total");
+    });
+    test("rejects an invalid quantity", () => {
+      fixture.innerHTML = invoice().replace("<b>2</b>", "<b>0</b>");
+      fails("quantity");
+    });
+    test("rejects missing item totals rather than dropping items", () => {
+      fixture.innerHTML = invoice().replace("Item total", "Other total");
+      fails("item total");
+    });
+    test("rejects missing or invalid dates", () => {
+      fixture.innerHTML = invoice().replace("Tue, Nov 24, 2026", "invalid date");
+      fails("invoice date");
+    });
+    const storeRow = (name, price, quantity) => `
+      <div><h3>${name}</h3>
+        <p><span data-test="order-price">${price}</span></p><p>Qty ${quantity}</p></div>`;
+    const store = ({ subtotal = "$29.99", discount = "-$1.50", tax = "$2.00", total = "$30.49", heading = "Nov 27, 4:16 PM" } = {}) => `
+      <div data-test="package-card-heading"><h2>Purchased</h2><p>${heading}</p><p>at STORE</p></div>
+      <div data-test="package-card-item-row">
+        ${storeRow("Plain item", "$10.01", 1)}
+        ${storeRow("Pair item", "$9.99 each", 2)}
+      </div>
+      <div><span data-test="grand-total">${total}</span>
+        <div data-test="sub-total-value">${subtotal}</div>
+        <div data-test="discount-value">${discount}</div>
+        <div data-test="shipping-fee-value">Free</div>
+        <div data-test="tax-total">${tax}</div></div>`;
+    installExtractor("/orders/stores/store-1");
+    test("distributes store tax and discounts so totals are exact", () => {
+      fixture.innerHTML = store();
+      const order = window.__actualItemizerExtract();
+      assert(order.orderId === "store:store-1" && order.taxAmount === 0, "wrong store identity or tax");
+      assert(order.grandTotal === 3049, "wrong store total");
+      assert(order.items.length === 2 && order.items[1].quantity === 2, "wrong store items");
+      const sum = order.items.reduce((total, item) => total + item.lineTotal, 0);
+      assert(sum === 3049, `item totals ${sum} don't equal receipt total`);
+      assert(order.items[0].lineTotal > 1001 - 150 && order.items[1].lineTotal > order.items[0].lineTotal, "bad shares");
+    });
+    test("infers the most recent past year for store dates", () => {
+      fixture.innerHTML = store();
+      const date = window.__actualItemizerExtract().orderDate;
+      assert(/^\d{4}-11-27$/.test(date) && new Date(date) <= new Date(Date.now() + 86400000), `wrong date ${date}`);
+      fixture.innerHTML = store({ heading: "Nov 27, 2025, 4:16 PM" });
+      assert(window.__actualItemizerExtract().orderDate === "2025-11-27", "explicit year ignored");
+    });
+    test("store receipt without discounts still works", () => {
+      fixture.innerHTML = store({ discount: "", tax: "$2.00", total: "$31.99" })
+        .replace('<div data-test="discount-value"></div>', "");
+      const order = window.__actualItemizerExtract();
+      assert(order.items.reduce((total, item) => total + item.lineTotal, 0) === 3199, "bad sum");
+    });
+    test("rejects store receipts that don't add up", () => {
+      fixture.innerHTML = store({ total: "$99.99" });
+      fails("don't add up");
+      fixture.innerHTML = store({ subtotal: "$31.01" });
+      fails("subtotal");
+    });
+    test("preserves the legacy order-details extractor", () => {
+      installExtractor("/orders/legacy-order");
+      fixture.innerHTML = `
+        <div data-test="orderDate">Nov 24, 2026</div>
+        <div data-test="orderLineItem"><span data-test="productTitle">Legacy item</span>
+          <span data-test="itemPrice">$4.50</span></div>
+        <div data-test="orderTotal">$4.50</div>`;
+      const order = window.__actualItemizerExtract();
+      assert(order.orderId === "legacy-order" && order.items[0].price === 4.5, "legacy extraction failed");
+    });
+    document.querySelector("#results").textContent = results.join("\n");
+    document.title = results.some((result) => result.startsWith("FAIL")) ? "Tests failed" : "Tests passed";
+  }
+  runTests().catch((error) => {
+    document.querySelector("#results").textContent = `FAIL: ${error.message}`;
+    document.title = "Tests failed";
+  });
+</script>

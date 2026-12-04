@@ -3,7 +3,7 @@ export interface IncomingOrderPayload {
   orderId: string;
   orderDate: string;
   grandTotal: number;
-  items: Array<{ name: string; quantity: number; price: number }>;
+  items: Array<{ name: string; quantity: number; price: number; lineTotal?: number }>;
 }
 
 export function isValidPayload(body: unknown): body is IncomingOrderPayload {
@@ -24,7 +24,9 @@ export function isValidPayload(body: unknown): body is IncomingOrderPayload {
         typeof i.name === "string" &&
         i.name.length <= 500 &&
         typeof i.quantity === "number" &&
-        typeof i.price === "number"
+        typeof i.price === "number" &&
+        (i.lineTotal === undefined ||
+          (typeof i.lineTotal === "number" && Number.isSafeInteger(i.lineTotal) && i.lineTotal >= 0))
       );
     })
   );

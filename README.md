@@ -1,6 +1,6 @@
 # Actual Itemizer
 
-Local-first tool that splits multi-category Amazon/Target orders into properly
+Local-first tool that splits multi-category retail orders into properly
 categorized Actual Budget split transactions, using a local LLM (via a
 LocalAI-compatible endpoint) for category suggestions and a human approval
 step before anything is written to Actual.
@@ -12,10 +12,27 @@ step before anything is written to Actual.
   for category suggestions; the review UI is served at
   `http://127.0.0.1:4000`.
 - `extension/` — Manifest V3 browser extension. Extracts item/price data from
-  an open Amazon or Target order-details page and POSTs it to the frontend.
+  a supported merchant's order page and POSTs it to the frontend.
 
 Full design notes and rationale live in the project plan (see chat history /
 `docs/`).
+
+## Supported merchants
+
+- **Amazon** — open an order-details page.
+- **Target** — open an invoice page at
+  `/orders/<order-id>/invoices/<invoice-id>`. Invoices are reviewed separately
+  using the invoice date and an order-and-invoice identifier to match and
+  deduplicate each charge. Item totals include discounts, shipping, and tax;
+  tax is not added a second time. Check the proposed categories and amounts
+  against the invoice and selected transaction before approving. Other
+  invoice-level differences remain as an adjustment to review.
+- **Target in-store purchases** — open the store order page at
+  `/orders/stores/<order-id>`. Receipts list tax and discounts as single
+  lines, so both are spread across items in proportion to their price (the
+  most expensive item absorbs rounding). This is an approximation: it doesn't
+  know which items were taxable or discounted. The receipt shows no year, so
+  the most recent past occurrence of the date is used.
 
 ## Setup
 
@@ -56,8 +73,10 @@ Two things are separate from that:
 
 ### 3. Usage
 
-1. Open an Amazon or Target order-details page.
-2. Click the extension icon → "Send order to Actual Itemizer".
+1. Open the appropriate order page for a [supported merchant](#supported-merchants).
+2. Click the extension icon → "Send order to Actual Itemizer". The extension
+   loads the current extractor when sending, even if the order tab was open
+   before the extension was reloaded.
 3. Open `http://127.0.0.1:4000` in a browser, select the pending order, review
    the proposed category split, link it to the matching uncategorized
    transaction in Actual, edit anything that looks wrong, and approve.
@@ -66,11 +85,12 @@ Nothing is written to Actual until you click Approve.
 
 ## Notes on scope (v1)
 
-- Amazon + Target only; the extension/backend payload schema is
-  retailer-agnostic so more sites can be added later without backend changes.
+- The extension/backend payload schema is retailer-agnostic so more merchants
+  can be added later without backend changes.
 - Multi-charge orders (one Amazon order billed across several card charges)
   are not auto-split yet — the review UI currently supports linking to a
   single transaction per order; approving against multiple linked
   transactions is a follow-up.
-- DOM selectors in `extension/content/amazon.js` and `target.js` are
-  best-effort and will likely need adjusting against live order pages.
+- DOM selectors may need adjusting if retailers change their pages. The older
+  Target order-details selectors remain best-effort; invoice pages are
+  recommended.

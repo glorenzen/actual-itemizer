@@ -6,6 +6,7 @@ interface OrderItem {
   name: string;
   quantity: number;
   price: number;
+  lineTotal?: number;
 }
 
 interface CategorizationResult {
@@ -123,9 +124,31 @@ function defaultAdjustmentCategoryId(categories: Category[]): string {
   );
 }
 
-// Turns proposed per-unit allocations into line amounts in cents and spreads
-// the order's tax across them proportionally (last row takes the rounding
-// remainder so the tax sums exactly).
+// The LLM may reformat names slightly (spacing, case, Unicode forms), so
+// compare on a normalized form rather than the raw strings.
+function normalizeItemName(name: string): string {
+  return name.normalize("NFKC").replace(/\s+/g, " ").trim().toLowerCase();
+}
+
+// Target names start with a unique product number ("12345 - Name"); use it
+// as a fallback, but only when it identifies exactly one remaining item.
+function leadingProductId(name: string): string | null {
+  return normalizeItemName(name).match(/^(\d{5,})\s*-/)?.[1] ?? null;
+}
+
+function findSourceIndex(items: OrderItem[], suggestedName: string): number {
+  const normalized = normalizeItemName(suggestedName);
+  const exact = items.findIndex((item) => normalizeItemName(item.name) === normalized);
+  if (exact >= 0) return exact;
+
+  const productId = leadingProductId(suggestedName);
+  if (productId === null) return -1;
+  const candidates = items.flatMap((item, index) => (leadingProductId(item.name) === productId ? [index] : []));
+  return candidates.length === 1 ? candidates[0] : -1;
+}
+
+// Prefer exact invoice line totals when available; otherwise calculate line
+// amounts from the proposed per-unit prices and distribute tax proportionally.
 function buildAllocationRows(
   proposed: CategorizationResult,
   orderItems: OrderItem[],
@@ -133,14 +156,22 @@ function buildAllocationRows(
   taxRatePercent: number,
   categories: Category[],
 ): AllocationRow[] {
+  const unmatchedItems = [...orderItems];
+  const hasInvoiceTotals = orderItems.some((item) => item.lineTotal !== undefined);
   const rows = proposed.allocations.map((allocation) => {
-    const sourceItem = orderItems.find(
-      (item) => item.name.trim().toLowerCase() === allocation.itemName.trim().toLowerCase(),
-    );
+    const sourceIndex = findSourceIndex(unmatchedItems, allocation.itemName);
+    const sourceItem = sourceIndex < 0
+      ? undefined
+      : hasInvoiceTotals
+        ? unmatchedItems.splice(sourceIndex, 1)[0]
+        : unmatchedItems[sourceIndex];
+    if (hasInvoiceTotals && !sourceItem) {
+      throw new Error(`Category suggestion did not match an invoice item: ${allocation.itemName}`);
+    }
     const quantity = sourceItem?.quantity ?? 1;
-    const baseAmount = Math.round(allocation.amount * quantity * 100);
+    const baseAmount = sourceItem?.lineTotal ?? Math.round(allocation.amount * quantity * 100);
     return {
-      itemName: allocation.itemName,
+      itemName: sourceItem?.name ?? allocation.itemName,
       quantity,
       baseAmount,
       taxAmount: 0,
@@ -148,6 +179,9 @@ function buildAllocationRows(
       categoryId: matchCategoryId(allocation.categoryName, categories) ?? categories[0]?.id ?? "",
     };
   });
+  if (hasInvoiceTotals && unmatchedItems.length > 0) {
+    throw new Error("Category suggestions did not include every invoice item.");
+  }
 
   const itemSubtotal = rows.reduce((sum, row) => sum + row.baseAmount, 0);
   const taxTotal =
@@ -364,10 +398,75 @@ function OrderDetail({
     };
   }, [order, secret]);
 
+  const reject = async () => {
+    setActionError(null);
+    setBusy(true);
+    try {
+      await api(`/orders/${order.id}/reject`, secret, { method: "POST" });
+      onDone();
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const retryCategorization = async () => {
+    setLoadError(null);
+    setItemRows(null);
+    setLoadingMessage("Asking LocalAI for fresh category suggestions…");
+    setBusy(true);
+    try {
+      const [cats, cands] = await Promise.all([
+        getCategories(secret),
+        api<CandidateTransaction[]>(`/orders/${order.id}/candidates`, secret),
+      ]);
+      const proposed = await api<CategorizationResult>(`/orders/${order.id}/categorize`, secret, {
+        method: "POST",
+      });
+      const rows = buildAllocationRows(
+        proposed,
+        order.payload?.items ?? [],
+        order.payload?.taxAmount ?? null,
+        order.taxRatePercent ?? 0,
+        cats,
+      );
+      setCategories(cats);
+      setCandidates(cands);
+      setItemRows(rows);
+      setAdjustmentCategoryId(defaultAdjustmentCategoryId(cats));
+    } catch (err) {
+      setLoadError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
   if (loadError) {
     return (
-      <div className="rounded-lg border border-red-200 bg-red-50 p-4 text-sm text-red-700 dark:border-red-900/50 dark:bg-red-950/40 dark:text-red-400">
-        Unable to load this order: {loadError}
+      <div className="space-y-3 rounded-lg border border-red-200 bg-red-50 p-4 text-sm text-red-700 dark:border-red-900/50 dark:bg-red-950/40 dark:text-red-400">
+        <p>Unable to load this order: {loadError}</p>
+        <div className="flex items-center gap-3">
+          <button
+            onClick={retryCategorization}
+            disabled={busy}
+            className="rounded-md bg-amber-600 px-4 py-2 text-sm font-medium text-white shadow-sm transition-colors hover:bg-amber-500 disabled:opacity-50 dark:bg-amber-600 dark:hover:bg-amber-500"
+          >
+            {busy ? "Working…" : "Retry categorization"}
+          </button>
+          <button
+            onClick={reject}
+            disabled={busy}
+            className="rounded-md border border-stone-300 bg-white px-4 py-2 text-sm font-medium text-stone-700 shadow-sm transition-colors hover:bg-stone-50 disabled:opacity-50 dark:border-stone-700 dark:bg-stone-900 dark:text-stone-200 dark:hover:bg-stone-800"
+          >
+            Reject
+          </button>
+        </div>
+        {actionError && (
+          <p className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700 dark:border-red-900/50 dark:bg-red-950/40 dark:text-red-400">
+            {actionError}
+          </p>
+        )}
       </div>
     );
   }
@@ -436,19 +535,6 @@ function OrderDetail({
           ],
         }),
       });
-      onDone();
-    } catch (err) {
-      setActionError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const reject = async () => {
-    setActionError(null);
-    setBusy(true);
-    try {
-      await api(`/orders/${order.id}/reject`, secret, { method: "POST" });
       onDone();
     } catch (err) {
       setActionError(err instanceof Error ? err.message : String(err));
