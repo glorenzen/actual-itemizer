@@ -398,10 +398,75 @@ function OrderDetail({
     };
   }, [order, secret]);
 
+  const reject = async () => {
+    setActionError(null);
+    setBusy(true);
+    try {
+      await api(`/orders/${order.id}/reject`, secret, { method: "POST" });
+      onDone();
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const retryCategorization = async () => {
+    setLoadError(null);
+    setItemRows(null);
+    setLoadingMessage("Asking LocalAI for fresh category suggestions…");
+    setBusy(true);
+    try {
+      const [cats, cands] = await Promise.all([
+        getCategories(secret),
+        api<CandidateTransaction[]>(`/orders/${order.id}/candidates`, secret),
+      ]);
+      const proposed = await api<CategorizationResult>(`/orders/${order.id}/categorize`, secret, {
+        method: "POST",
+      });
+      const rows = buildAllocationRows(
+        proposed,
+        order.payload?.items ?? [],
+        order.payload?.taxAmount ?? null,
+        order.taxRatePercent ?? 0,
+        cats,
+      );
+      setCategories(cats);
+      setCandidates(cands);
+      setItemRows(rows);
+      setAdjustmentCategoryId(defaultAdjustmentCategoryId(cats));
+    } catch (err) {
+      setLoadError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
   if (loadError) {
     return (
-      <div className="rounded-lg border border-red-200 bg-red-50 p-4 text-sm text-red-700 dark:border-red-900/50 dark:bg-red-950/40 dark:text-red-400">
-        Unable to load this order: {loadError}
+      <div className="space-y-3 rounded-lg border border-red-200 bg-red-50 p-4 text-sm text-red-700 dark:border-red-900/50 dark:bg-red-950/40 dark:text-red-400">
+        <p>Unable to load this order: {loadError}</p>
+        <div className="flex items-center gap-3">
+          <button
+            onClick={retryCategorization}
+            disabled={busy}
+            className="rounded-md bg-amber-600 px-4 py-2 text-sm font-medium text-white shadow-sm transition-colors hover:bg-amber-500 disabled:opacity-50 dark:bg-amber-600 dark:hover:bg-amber-500"
+          >
+            {busy ? "Working…" : "Retry categorization"}
+          </button>
+          <button
+            onClick={reject}
+            disabled={busy}
+            className="rounded-md border border-stone-300 bg-white px-4 py-2 text-sm font-medium text-stone-700 shadow-sm transition-colors hover:bg-stone-50 disabled:opacity-50 dark:border-stone-700 dark:bg-stone-900 dark:text-stone-200 dark:hover:bg-stone-800"
+          >
+            Reject
+          </button>
+        </div>
+        {actionError && (
+          <p className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700 dark:border-red-900/50 dark:bg-red-950/40 dark:text-red-400">
+            {actionError}
+          </p>
+        )}
       </div>
     );
   }
@@ -470,19 +535,6 @@ function OrderDetail({
           ],
         }),
       });
-      onDone();
-    } catch (err) {
-      setActionError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const reject = async () => {
-    setActionError(null);
-    setBusy(true);
-    try {
-      await api(`/orders/${order.id}/reject`, secret, { method: "POST" });
       onDone();
     } catch (err) {
       setActionError(err instanceof Error ? err.message : String(err));
